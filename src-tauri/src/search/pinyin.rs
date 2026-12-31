@@ -11,6 +11,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use super::engine::{js_space, normalize};
+
 const DATA: &str = include_str!("pinyin_data.txt");
 /// pinyin-pro Probability.Unknown：未成词的单字
 const PROB_UNKNOWN: f64 = 1e-13;
@@ -277,4 +279,186 @@ pub fn full_and_initials(text: &str) -> (String, String) {
         full.push_str(&s.text);
     }
     (full, initials)
+}
+
+/// 搜索拼音方案：全拼（默认）或小鹤双拼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scheme {
+    #[default]
+    Full,
+    Xiaohe,
+}
+
+/// 设置表 `app_meta` 中保存搜索拼音方案的 key（前端设置面板与索引构建共用）。
+pub const SCHEME_SETTING_KEY: &str = "search.pinyin_scheme";
+
+impl Scheme {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "xiaohe" => Scheme::Xiaohe,
+            _ => Scheme::Full,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scheme::Full => "full",
+            Scheme::Xiaohe => "xiaohe",
+        }
+    }
+}
+
+/// 小鹤双拼：把一个完整拼音音节（如 `shui` / `lüe` / `ang`）编码为两键码。
+/// 规则来自小鹤官方（flypy）与 Rime double_pinyin_flypy：
+/// - 声母 `zh/ch/sh` → `v/i/u`，其余声母取本键；`j/q/x/y` 的 `u` 类韵母按 ü 处理，`ü` 落 `v` 键；
+/// - 韵母键：iu=q ei=w uan=r ue=t un=y uo=o ie=p ong/iong=s ai=d en=f eng=g ang=h an=j
+///   ing/uai=k iang/uang=l ou=z ia/ua=x ao=c ui=v in=b iao=n ian=m；
+/// - 零声母（a/o/e 起）：单字母双写（a→aa）、双字母保持全拼（an→an、ai→ai）、ang/eng → ah/eg。
+/// 无法识别的音节（如 `m`/`ng` 等叹词）返回 `None`，由调用方原样保留。
+pub fn xiaohe_code(syllable: &str) -> Option<String> {
+    match syllable {
+        "a" => return Some("aa".into()),
+        "e" => return Some("ee".into()),
+        "o" => return Some("oo".into()),
+        "ang" => return Some("ah".into()),
+        "eng" => return Some("eg".into()),
+        "ai" | "an" | "ao" | "ei" | "en" | "er" | "ou" => return Some(syllable.to_string()),
+        _ => {}
+    }
+    let (initial, rest) = if let Some(r) = syllable.strip_prefix("zh") {
+        ('v', r)
+    } else if let Some(r) = syllable.strip_prefix("ch") {
+        ('i', r)
+    } else if let Some(r) = syllable.strip_prefix("sh") {
+        ('u', r)
+    } else {
+        let mut it = syllable.chars();
+        let c = it.next()?;
+        if !matches!(
+            c,
+            'b' | 'p' | 'm' | 'f' | 'd' | 't' | 'n' | 'l' | 'g' | 'k' | 'h' | 'j' | 'q' | 'x'
+                | 'r' | 'z' | 'c' | 's' | 'y' | 'w'
+        ) {
+            return None;
+        }
+        (c, it.as_str())
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let fin = match (initial, rest) {
+        ('j' | 'q' | 'x' | 'y', "u") => "ü",
+        ('j' | 'q' | 'x' | 'y', "ue") => "üe",
+        ('j' | 'q' | 'x' | 'y', "uan") => "üan",
+        ('j' | 'q' | 'x' | 'y', "un") => "ün",
+        _ => rest,
+    };
+    let key = match fin {
+        "a" => 'a',
+        "o" | "uo" => 'o',
+        "e" => 'e',
+        "ai" => 'd',
+        "ei" => 'w',
+        "ao" => 'c',
+        "ou" => 'z',
+        "an" => 'j',
+        "en" => 'f',
+        "ang" => 'h',
+        "eng" => 'g',
+        "er" => 'r',
+        "i" => 'i',
+        "ia" | "ua" => 'x',
+        "ie" => 'p',
+        "iao" => 'n',
+        "iu" => 'q',
+        "ian" => 'm',
+        "in" => 'b',
+        "iang" | "uang" => 'l',
+        "ing" | "uai" => 'k',
+        "iong" | "ong" => 's',
+        "u" => 'u',
+        "ui" => 'v',
+        "uan" => 'r',
+        "un" => 'y',
+        "ü" => 'v',
+        "üe" => 't',
+        "üan" => 'r',
+        "ün" => 'y',
+        _ => return None,
+    };
+    Some(format!("{initial}{key}"))
+}
+
+/// 供搜索索引使用的派生结果：
+/// - `full` / `initials` 为归一化（trim + 小写）后的拼音串与首字母；
+///   `Scheme::Full` 时 `full` 是全拼；`Scheme::Xiaohe` 时每个汉字音节替换为小鹤两键码（非汉字原样保留）；
+/// - `full_han_starts` / `initials_han_starts` 为其中每个汉字音节起始处的字节偏移（升序去重，不含 0），
+///   用于「拼音前缀从任意汉字词首起匹配」——例如 `29-玻璃水导流嘴` 的 `bo` / `boli` / `shuidao`。
+pub struct Derived {
+    pub full: String,
+    pub initials: String,
+    pub full_han_starts: Vec<u32>,
+    pub initials_han_starts: Vec<u32>,
+}
+
+/// 归一化串中某前缀位置对应的字节偏移：前导空白被 normalize 裁掉，其余按小写后的长度计。
+fn normalized_prefix_len(raw_prefix: &str) -> usize {
+    raw_prefix.trim_start_matches(js_space).to_lowercase().len()
+}
+
+pub fn derived(text: &str) -> Derived {
+    derived_with_scheme(text, Scheme::Full)
+}
+
+pub fn derived_with_scheme(text: &str, scheme: Scheme) -> Derived {
+    let list = syllables(text);
+    let mut raw_full = String::new();
+    let mut raw_initials = String::new();
+    let mut full_marks: Vec<usize> = Vec::new();
+    let mut initials_marks: Vec<usize> = Vec::new();
+    for s in &list {
+        if s.is_zh {
+            if !raw_full.is_empty() {
+                full_marks.push(raw_full.len());
+            }
+            if !raw_initials.is_empty() {
+                initials_marks.push(raw_initials.len());
+            }
+        }
+        match scheme {
+            Scheme::Full => raw_full.push_str(&s.text),
+            Scheme::Xiaohe if s.is_zh => match xiaohe_code(&s.text) {
+                Some(code) => raw_full.push_str(&code),
+                None => raw_full.push_str(&s.text),
+            },
+            Scheme::Xiaohe => raw_full.push_str(&s.text),
+        }
+        if s.is_zh {
+            if let Some(c) = s.text.chars().next() {
+                raw_initials.push(c);
+            }
+        } else {
+            raw_initials.push_str(&s.text);
+        }
+    }
+    let full = normalize(&raw_full);
+    let initials = normalize(&raw_initials);
+    let to_offsets = |marks: &[usize], raw: &str| -> Vec<u32> {
+        let mut out: Vec<u32> = marks
+            .iter()
+            .map(|&pos| normalized_prefix_len(&raw[..pos]) as u32)
+            .filter(|&off| off > 0)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    };
+    let full_han_starts = to_offsets(&full_marks, &raw_full);
+    let initials_han_starts = to_offsets(&initials_marks, &raw_initials);
+    Derived {
+        full,
+        initials,
+        full_han_starts,
+        initials_han_starts,
+    }
 }

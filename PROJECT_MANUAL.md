@@ -395,7 +395,8 @@ items_fts (FTS5 虚拟表，自动同步 items 的 name/path)
 不依赖第三方模糊搜索库，匹配策略：
 
 - 前缀匹配：从词首开始的包含匹配（`prefixMatches`），大小写不敏感；CJK 查询词放宽为子串匹配（中文名常以品牌/艺术家等前缀开头）。
-- 中文拼音：拼音全拼与拼音首字母前缀匹配（pinyin.rs，移植自 pinyin-pro）。
+- 中文拼音：拼音全拼与拼音首字母前缀匹配（pinyin.rs，移植自 pinyin-pro）。拼音前缀除整串开头外，还接受从任意汉字音节起点开始（词边界前缀，`pinyin::derived` 产出的字节偏移供 `starts_at_han_boundary` 与 `accel.rs` 边界后缀键共用），因此 `29-玻璃水导流嘴` 可用 `bo` / `boli` / `shuidao` / `sdlz` 命中。
+- 拼音搜索方案：设置 → 搜索可选「全拼 / 小鹤双拼」，存于 `app_meta` 的 `search.pinyin_scheme`（`full` 默认 / `xiaohe`）。`pinyin::derived_with_scheme` 在小鹤模式下把每个汉字音节替换为小鹤两键码（`pinyin::xiaohe_code`，非汉字原样保留），`engine::build_text_with_scheme` 写入 `pinyin_name` 并关闭首字母通道（双拼模式只认双拼码）；`search_index.rs` 在构建快照时读取该设置，方案变化时清空 `RebuildCache.texts` 并整库重建一次（依赖 `data_version` 变更自动触发）。前端高亮按 `lib/searchPinyin.ts` 当前方案在 `searchHighlight.ts` 中做小鹤码区间映射（`lib/doublePinyin.ts` 与 Rust 映射一致）。
 - 英文低容错：基于编辑距离（`isEnglishTypoMatch`），查询为 ≥3 的 `[a-z0-9_.-]+` 时生效；整名前缀编辑距离 ≤1，后段英文词（空格/CJK 为分隔）编辑距离恰好为 1。查询长度 <5 时要求前缀首字母一致。含空格、扩展名或中英文混合的名称走同一通道。
 - 英文缩写弱命中：多词英文名的首字母前缀（`vsc`）与连写子序列（`vscode`），排序低于强命中。
 - 同义词整词扩展：每个非严格子项命中同义词组时一并搜索同组词。
@@ -878,7 +879,7 @@ npm run demo:shots  # 自动截图：功能巡演 + 全部内置主题主要页�
 
 ### 18.2 调整搜索权重
 
-入口在 `src-tauri/src/search/engine.rs`：`Scorer` 打分 2 为强命中（前缀 / 拼音 / 英文容错 / CJK 子串 / 严格），1 为弱命中（英文首字母缩写 / 连写子序列 / 备注）；`run` 按收藏置顶、同组内强命中先于弱命中分桶输出。调整语义后需同步对照语料（`scripts/search-corpus/gen-corpus.ts` 依赖已删除的旧实现，需从迁移前提交取回后运行，或直接修改 `search_corpus.json` 期望并说明原因），并跑 `cargo test --lib search`。
+入口在 `src-tauri/src/search/engine.rs`：`Scorer` 打分 2 为强命中（前缀 / 拼音 / 英文容错 / CJK 子串 / 严格），1 为弱命中（英文首字母缩写 / 连写子序列 / 备注）；`run` 按收藏置顶、同组内强命中先于弱命中分桶输出。调整语义后需同步对照语料（`scripts/search-corpus/gen-corpus.ts` 依赖已删除的旧实现，需从迁移前提交取回后运行，或直接修改 `search_corpus.json` 期望并说明原因），并跑 `cargo test --lib search`。注意：拼音词边界前缀（2026-12 起）已使 `search_corpus.json` 中 148 条用例与 8 条管线用例的期望值按新语义更新（如 `yinyue` / `yx` 命中范围扩大），`design_tests.rs` 中 `zhe` / `qt` 的旧断言同步改为命中。
 
 ### 18.3 欢迎弹窗
 

@@ -11,6 +11,7 @@ import {
   PanelRight,
   Puzzle,
   RefreshCw,
+  Search,
   Settings2,
   Sparkles,
   Upload,
@@ -30,6 +31,7 @@ import { DataSettingsSection } from "./DataSettingsSection";
 import { ModManagerPanel } from "./ModManagerPanel";
 import { SelectMenu } from "./SelectMenu";
 import { SyncSettingsSection } from "./SyncSettingsSection";
+import { SearchSettingsSection } from "./SearchSettingsSection";
 import { ThemeFamilyGallery } from "./ThemeFamilyGallery";
 import { useThemeContext } from "./ThemeProvider";
 import { UpdateSettingsSection } from "./UpdateSettingsSection";
@@ -63,6 +65,7 @@ function persistSettingsSection(id: string): void {
 
 const SECTION_ICONS: Record<string, LucideIcon> = {
   theme: Palette,
+  search: Search,
   ai: Sparkles,
   data: Database,
   desktop: AppWindow,
@@ -255,6 +258,8 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               <div className="mt-auto hidden border-t border-[var(--line-hairline)] px-2 pt-3 text-xs leading-5 text-[var(--text-faint)] sm:block">
                 {activeSection === "theme"
                   ? "主题即时生效。"
+                  : activeSection === "search"
+                    ? "切换后下次搜索生效。"
                   : activeSection === "ai"
                     ? "改后点「保存配置」。"
                     : activeSection === "data"
@@ -346,6 +351,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                   onSelect={setTheme}
                 />
               </section>
+
+              <div id={settingsSectionDomId("search")} hidden={activeSection !== "search"} aria-labelledby="settings-nav-search">
+                {visitedSections.has("search") && <SearchSettingsSection />}
+              </div>
 
               <div id={settingsSectionDomId("ai")} hidden={activeSection !== "ai"} aria-labelledby="settings-nav-ai">
                 {visitedSections.has("ai") && <AiSettingsSection />}

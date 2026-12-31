@@ -4,6 +4,7 @@
 //! - 表达式：`&&` 与、`||` 或、`!!` 排除（左结合，可一元）、括号、空白=隐式或、`@词` 严格全名；
 //! - 每个词项先按同义词等价类展开；名称/别名/标签各有「小写原文、全拼、首字母、英文分词」四个字段；
 //! - 强命中（2）：前缀（原文/全拼/首字母）、CJK 子串、英文低容错（编辑距离 ≤1）、路径前缀；
+//!   拼音全拼与首字母除整串前缀外，还接受从任意汉字音节起点开始的词边界前缀（CJK 子串等价）；
 //!   弱命中（1）：英文首字母缩写 / 连写子序列、备注子串（仅「全部」范围）；
 //! - 排序：收藏强 → 收藏弱 → 其余强 → 其余弱，桶内保持索引顺序。
 //!
@@ -229,6 +230,12 @@ pub struct Text {
     pub(crate) initials_differs: bool,
     /// 拼音串中是否仍保留了非汉字 CJK 字符（如日文假名 \u{3040}..=\u{30FF}）
     pub(crate) pinyin_has_cjk: bool,
+    /// `pinyin_name` 中每个汉字音节起点的字节偏移（升序、不含 0）：词边界拼音前缀匹配用
+    pub(crate) pinyin_name_starts: Box<[u32]>,
+    /// `pinyin_initials` 中每个汉字音节起点的字节偏移（升序、不含 0）
+    pub(crate) pinyin_initials_starts: Box<[u32]>,
+    /// `pinyin_name` 是否为小鹤双拼码串（为 true 时不参与英文容错通道，双拼模式只认双拼码）
+    pub(crate) pinyin_is_code: bool,
 }
 
 fn derive_english(name: &str) -> EnglishFields {
@@ -302,14 +309,22 @@ fn derive_english(name: &str) -> EnglishFields {
     out
 }
 
-/// 一段文本（名称/别名/标签名）的全部搜索字段。
+/// 一段文本（名称/别名/标签名）的全部搜索字段（全拼方案，默认入口）。
 pub fn build_text(raw: &str) -> Text {
+    build_text_with_scheme(raw, pinyin::Scheme::Full)
+}
+
+/// 按指定搜索拼音方案构建字段：`Scheme::Xiaohe` 时 `pinyin_name` 写入小鹤双拼码串，
+/// 且关闭首字母通道（双拼模式只认双拼码）。
+pub fn build_text_with_scheme(raw: &str, scheme: pinyin::Scheme) -> Text {
     let name = normalize(raw);
-    let (full, initials) = pinyin::full_and_initials(raw);
-    let pinyin_name = normalize(&full);
-    let pinyin_initials = normalize(&initials);
+    let derived = pinyin::derived_with_scheme(raw, scheme);
+    let pinyin_name = derived.full;
+    let pinyin_initials = derived.initials;
     let pinyin_differs = pinyin_name != name;
-    let initials_differs = pinyin_initials != name && pinyin_initials != pinyin_name;
+    let initials_enabled = scheme == pinyin::Scheme::Full;
+    let initials_differs =
+        initials_enabled && pinyin_initials != name && pinyin_initials != pinyin_name;
     let pinyin_has_cjk = (pinyin_differs && pinyin_name.chars().any(is_cjk))
         || (initials_differs && pinyin_initials.chars().any(is_cjk));
     Text {
@@ -320,6 +335,9 @@ pub fn build_text(raw: &str) -> Text {
         pinyin_differs,
         initials_differs,
         pinyin_has_cjk,
+        pinyin_name_starts: derived.full_han_starts.into_boxed_slice(),
+        pinyin_initials_starts: derived.initials_han_starts.into_boxed_slice(),
+        pinyin_is_code: !initials_enabled,
     }
 }
 
@@ -524,9 +542,9 @@ impl Entry {
         }
     }
 
-    /// 可做前缀 / CJK 子串 / typo 词匹配的原文派生串（不含备注）。
+    /// 可做前缀 / CJK 子串 / typo 词匹配的原文派生串（不含备注）；附拼音汉字音节边界偏移。
     #[allow(dead_code)]
-    pub(crate) fn for_each_index_string(&self, mut f: impl FnMut(&str)) {
+    pub(crate) fn for_each_index_string(&self, mut f: impl FnMut(&str, &[u32])) {
         let texts = std::iter::once(self.name.as_ref())
             .chain(self.alias.as_deref())
             .chain(self.tags.iter().map(|t| t.as_ref()));
@@ -534,7 +552,7 @@ impl Entry {
             t.for_each_index_string(&mut f);
         }
         if !self.path_without_drive.is_empty() {
-            f(&self.path_without_drive);
+            f(&self.path_without_drive, &[]);
         }
     }
 
@@ -546,19 +564,19 @@ impl Entry {
 }
 
 impl Text {
-    pub(crate) fn for_each_index_string(&self, mut f: impl FnMut(&str)) {
-        f(&self.name);
+    pub(crate) fn for_each_index_string(&self, mut f: impl FnMut(&str, &[u32])) {
+        f(&self.name, &[]);
         if self.pinyin_differs {
-            f(&self.pinyin_name);
+            f(&self.pinyin_name, &self.pinyin_name_starts);
         }
         if self.initials_differs {
-            f(&self.pinyin_initials);
+            f(&self.pinyin_initials, &self.pinyin_initials_starts);
         }
         if !self.english.initials.is_empty()
             && self.english.initials != self.name
             && self.english.initials != self.pinyin_initials
         {
-            f(&self.english.initials);
+            f(&self.english.initials, &[]);
         }
     }
 }
@@ -1049,6 +1067,20 @@ fn prefix_matches_compiled(value: &str, term: &CompiledTerm) -> bool {
     term.is_typo && is_english_typo_match_prechecked(value, q.as_bytes())
 }
 
+/// 拼音词边界前缀：在任意汉字音节起点处（`starts` 为字节偏移）以 `q` 开头。
+/// 名称里汉字前常有数字/符号/英文前缀（如 `29-玻璃水导流嘴`），锚定整串开头会漏掉它们，
+/// 故全拼与首字母除整串前缀外还接受每个汉字音节起点的前缀。
+#[inline]
+fn starts_at_han_boundary(value: &str, starts: &[u32], q: &str) -> bool {
+    let qb = q.as_bytes();
+    starts.iter().any(|&off| {
+        value
+            .as_bytes()
+            .get(off as usize..)
+            .is_some_and(|rest| rest.starts_with(qb))
+    })
+}
+
 #[inline]
 fn score_text_compiled(t: &Text, term: &CompiledTerm, strict: bool) -> u8 {
     let q = term.text.as_str();
@@ -1063,8 +1095,12 @@ fn score_text_compiled(t: &Text, term: &CompiledTerm, strict: bool) -> u8 {
         return 2;
     }
     if !term.has_cjk || t.pinyin_has_cjk {
-        if (t.initials_differs && t.pinyin_initials.starts_with(q))
-            || (t.pinyin_differs && t.pinyin_name.starts_with(q))
+        if (t.initials_differs
+            && (t.pinyin_initials.starts_with(q)
+                || starts_at_han_boundary(&t.pinyin_initials, &t.pinyin_initials_starts, q)))
+            || (t.pinyin_differs
+                && (t.pinyin_name.starts_with(q)
+                    || starts_at_han_boundary(&t.pinyin_name, &t.pinyin_name_starts, q)))
         {
             return 2;
         }
@@ -1084,7 +1120,9 @@ fn score_text_compiled(t: &Text, term: &CompiledTerm, strict: bool) -> u8 {
     if term.is_typo {
         let qb = q.as_bytes();
         if is_english_typo_match_prechecked(&t.name, qb)
-            || (t.pinyin_differs && is_english_typo_match_prechecked(&t.pinyin_name, qb))
+            || (t.pinyin_differs
+                && !t.pinyin_is_code
+                && is_english_typo_match_prechecked(&t.pinyin_name, qb))
             || (t.initials_differs && is_english_typo_match_prechecked(&t.pinyin_initials, qb))
         {
             return 2;
@@ -1368,6 +1406,8 @@ impl Text {
             + self.english.initials.capacity()
             + self.english.compact.capacity() * 2
             + self.english.word_starts.capacity() * std::mem::size_of::<usize>()
+            + (self.pinyin_name_starts.len() + self.pinyin_initials_starts.len())
+                * std::mem::size_of::<u32>()
     }
 }
 

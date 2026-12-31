@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::engine::{self, Entry, EntrySource, Mode, Synonyms};
+use super::pinyin;
 
 #[derive(Clone)]
 struct It {
@@ -28,6 +29,10 @@ fn item(id: i64, name: &'static str, tags: &[&'static str]) -> It {
 }
 
 fn entries(items: &[It]) -> Vec<Entry> {
+    entries_with_scheme(items, pinyin::Scheme::Full)
+}
+
+fn entries_with_scheme(items: &[It], scheme: pinyin::Scheme) -> Vec<Entry> {
     items
         .iter()
         .map(|it| {
@@ -50,7 +55,9 @@ fn entries(items: &[It]) -> Vec<Entry> {
                 .iter()
                 .map(|t| Arc::new(engine::build_text(t)))
                 .collect();
-            Entry::build(&src, tags, &mut |s| Arc::new(engine::build_text(s)))
+            Entry::build(&src, tags, &mut |s| {
+                Arc::new(engine::build_text_with_scheme(s, scheme))
+            })
         })
         .collect()
 }
@@ -92,7 +99,8 @@ fn basic_synonyms_tags_expressions() {
     assert_eq!(a("ta"), vec![1]);
     assert_eq!(a("ag"), Vec::<i64>::new());
     assert_eq!(a("renzheshengui"), vec![2]);
-    assert_eq!(a("zhe"), Vec::<i64>::new());
+    // 词边界拼音前缀：忍者的第二个音节 zhe 起也可匹配（旧实现锚定整串开头时为 []）
+    assert_eq!(a("zhe"), vec![2]);
     assert_eq!(a("四小王八"), vec![2]);
     assert_eq!(t("2dyouxi"), vec![1, 3]);
     assert_eq!(t("平面游戏"), vec![1, 3]);
@@ -191,7 +199,8 @@ fn cjk_substring_and_pinyin_prefix() {
     assert_eq!(n("神龟"), vec![53]);
     assert_eq!(n("伦晴"), Vec::<i64>::new());
     assert_eq!(n("zjl"), vec![51]);
-    assert_eq!(n("qt"), Vec::<i64>::new());
+    // 词边界拼音前缀：晴天的 qt 从「晴」音节起匹配（旧实现锚定整串开头时为 []）
+    assert_eq!(n("qt"), vec![51]);
 }
 
 #[test]
@@ -336,4 +345,60 @@ fn notes_and_aliases() {
         vec![95001],
         "空白别名视为未设"
     );
+}
+
+#[test]
+fn pinyin_prefix_matches_at_han_syllable_boundaries() {
+    let syn = Synonyms::default();
+    let es = entries(&[item(201, "29-玻璃水导流嘴", &[])]);
+    let n = |q: &str| search(&es, Mode::Name, &syn, q);
+    // 数字/符号前缀后的汉字词首：bo / bol / boli；整串全拼与首字母
+    for q in [
+        "bo",
+        "bol",
+        "boli",
+        "bolishuidaoliuzui",
+        "blsdlz",
+        "shui",
+        "shuidao",
+        "daoliu",
+        "liuzui",
+        "sdlz",
+    ] {
+        assert_eq!(n(q), vec![201], "{q}");
+    }
+    // 不在汉字音节起点的片段不做前缀匹配（olite 从「玻」的第二个字母开始）
+    assert_eq!(n("olite"), Vec::<i64>::new());
+}
+
+#[test]
+fn xiaohe_double_pinyin_uses_only_codes() {
+    let syn = Synonyms::default();
+    let es = entries_with_scheme(
+        &[
+            item(201, "29-玻璃水导流嘴", &[]),
+            item(202, "29-2筒收纳盒", &[]),
+            item(203, "2安全", &[]),
+        ],
+        pinyin::Scheme::Xiaohe,
+    );
+    let n = |q: &str| search(&es, Mode::Name, &syn, q);
+    // 玻 bo 璃 li 水 uv 导 dc 流 lq 嘴 zv → 29-boliuvdclqzv
+    for q in ["bo", "boli", "boliuv", "uv", "dclq", "lqzv", "29-boliuv"] {
+        assert_eq!(n(q), vec![201], "{q}");
+    }
+    // 双拼模式只认双拼码：全拼、首字母及全拼拼错均不命中
+    assert_eq!(n("shui"), Vec::<i64>::new());
+    assert_eq!(n("blsdlz"), Vec::<i64>::new());
+    assert_eq!(n("bolis"), Vec::<i64>::new());
+    // 29-2 筒 ts 收 uz 纳 na 盒 he → 29-2tsuznahe
+    for q in ["ts", "tsuz", "uzna", "nahe", "29-2ts"] {
+        assert_eq!(n(q), vec![202], "{q}");
+    }
+    assert_eq!(n("tong"), Vec::<i64>::new());
+    // 2 安 an 全 qr → 2anqr
+    for q in ["an", "anqr"] {
+        assert_eq!(n(q), vec![203], "{q}");
+    }
+    assert_eq!(n("quan"), Vec::<i64>::new());
 }

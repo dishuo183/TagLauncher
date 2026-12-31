@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { splitHighlightSegments } from "../lib/searchHighlight";
+import { getSearchPinyinScheme, subscribeSearchPinyinScheme } from "../lib/searchPinyin";
 
 interface SearchHighlightTextProps {
   text: string;
@@ -8,9 +9,10 @@ interface SearchHighlightTextProps {
 }
 
 export function SearchHighlightText({ text, query, className }: SearchHighlightTextProps) {
+  const scheme = useSyncExternalStore(subscribeSearchPinyinScheme, getSearchPinyinScheme, getSearchPinyinScheme);
   const segments = useMemo(
-    () => (query ? splitHighlightSegments(text, query) : null),
-    [text, query],
+    () => (query ? splitHighlightSegments(text, query, scheme) : null),
+    [text, query, scheme],
   );
   if (!segments) {
     return <span className={className}>{text}</span>;

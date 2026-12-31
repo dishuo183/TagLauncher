@@ -1,4 +1,6 @@
 import { pinyinSync as pinyin } from "./pinyinProvider";
+import { xiaoheCode } from "./doublePinyin";
+import { getSearchPinyinScheme, type SearchPinyinScheme } from "./searchPinyin";
 
 export interface HighlightSegment {
   text: string;
@@ -24,10 +26,10 @@ function extractHighlightTerms(query: string): string[] {
 }
 
 /**
- * 拼音高亮：term 为纯字母时，在文本的连续汉字段上按段首尝试两种命中——
- * 首字母缩写（段首字母串以 term 为前缀 → 高亮前 term.length 个汉字）；
- * 整词拼音前缀（段全拼逐字累加以 term 为前缀 → 高亮覆盖该前缀的汉字区间）。
- * 与 Rust 搜索引擎 engine.rs 的前缀匹配口径一致。
+ * 拼音高亮：term 为纯字母时，在文本的连续汉字段上从任意汉字音节起点尝试两种命中——
+ * 首字母缩写（该字起的首字母串以 term 为前缀 → 高亮对应 term.length 个汉字）；
+ * 整词拼音前缀（该字起逐字累加全拼以 term 为前缀 → 高亮覆盖该前缀的汉字区间）。
+ * 与 Rust 搜索引擎 engine.rs 的词边界拼音前缀口径一致（含 `29-玻璃水` 搜 `bo` / `boli` / `shuidao`）。
  * 拼音转换按汉字段 LRU 缓存：同一批名称/标签在逐击键高亮中不再重复跑 pinyin-pro。
  */
 const PINYIN_CACHE_MAX = 4096;
@@ -62,27 +64,74 @@ function evictOldestHalf<V>(cache: Map<string, V>, max: number): void {
   }
 }
 
-function pinyinHighlightRange(text: string, term: string): [number, number] | null {
+const xiaoheRunCache = new Map<string, { codes: string; starts: number[]; lens: number[] }>();
+
+/** 汉字段 → 小鹤双拼码串及每个汉字码的起止（与 Rust 双拼方案下 pinyin_name 的偏移口径一致） */
+function cachedXiaoheRun(chars: string) {
+  const cached = xiaoheRunCache.get(chars);
+  if (cached !== undefined) return cached;
+  const syllables = cachedPinyinFull(chars);
+  const codesList = syllables.map((py) => xiaoheCode(py) ?? py);
+  const starts: number[] = [];
+  const lens: number[] = [];
+  let codes = "";
+  for (const code of codesList) {
+    starts.push(codes.length);
+    lens.push(code.length);
+    codes += code;
+  }
+  const info = { codes, starts, lens };
+  evictOldestHalf(xiaoheRunCache, PINYIN_CACHE_MAX);
+  xiaoheRunCache.set(chars, info);
+  return info;
+}
+
+function xiaoheHighlightRange(start: number, term: string, run: { codes: string; starts: number[]; lens: number[] }): [number, number] | null {
+  for (let k = 0; k < run.starts.length; k += 1) {
+    if (!run.codes.startsWith(term, run.starts[k])) continue;
+    const endCode = run.starts[k] + term.length;
+    let j = k;
+    let covered = run.starts[k];
+    while (j < run.lens.length && covered < endCode) {
+      covered += run.lens[j];
+      j += 1;
+    }
+    return [start + k, start + j];
+  }
+  return null;
+}
+
+function pinyinHighlightRange(text: string, term: string, scheme: SearchPinyinScheme): [number, number] | null {
   HAN_RUN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HAN_RUN_RE.exec(text)) !== null) {
     const start = match.index;
     const chars = match[0];
 
-    if (term.length <= chars.length) {
-      if (cachedPinyinFirst(chars).startsWith(term)) return [start, start + term.length];
+    if (scheme === "xiaohe") {
+      const range = xiaoheHighlightRange(start, term, cachedXiaoheRun(chars));
+      if (range) return range;
+      continue;
     }
 
+    const first = cachedPinyinFirst(chars);
     const full = cachedPinyinFull(chars);
-    let cumulative = "";
-    for (let k = 0; k < full.length; k += 1) {
-      cumulative += full[k];
-      if (cumulative.length >= term.length) {
-        if (cumulative.startsWith(term)) return [start, start + k + 1];
-        break;
+
+    for (let k = 0; k < chars.length; k += 1) {
+      if (term.length <= chars.length - k && first.startsWith(term, k)) {
+        return [start + k, start + k + term.length];
       }
-      // 累加串已偏离 term 前缀，本段不可能命中
-      if (!term.startsWith(cumulative)) break;
+
+      let cumulative = "";
+      for (let j = k; j < full.length; j += 1) {
+        cumulative += full[j];
+        if (cumulative.length >= term.length) {
+          if (cumulative.startsWith(term)) return [start + k, start + j + 1];
+          break;
+        }
+        // 累加串已偏离 term 前缀，本起点不可能命中
+        if (!term.startsWith(cumulative)) break;
+      }
     }
   }
   return null;
@@ -97,19 +146,23 @@ const segmentCache = new Map<string, HighlightSegment[]>();
  * 将文本按查询词拆分为高亮片段。所有字面词项参与子串匹配（大小写不敏感）；
  * 纯字母词项在含汉字的文本上额外尝试拼音/首字母高亮。空查询快速短路，不污染分段缓存。
  */
-export function splitHighlightSegments(text: string, query: string): HighlightSegment[] {
+export function splitHighlightSegments(
+  text: string,
+  query: string,
+  scheme: SearchPinyinScheme = getSearchPinyinScheme(),
+): HighlightSegment[] {
   if (!text) return EMPTY_TEXT_SEGMENTS;
   if (!query) return [{ text, highlighted: false }];
-  const cacheKey = `${query}\v${text}`;
+  const cacheKey = `${scheme}\v${query}\v${text}`;
   const cached = segmentCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const segments = computeHighlightSegments(text, query);
+  const segments = computeHighlightSegments(text, query, scheme);
   evictOldestHalf(segmentCache, SEGMENT_CACHE_MAX);
   segmentCache.set(cacheKey, segments);
   return segments;
 }
 
-function computeHighlightSegments(text: string, query: string): HighlightSegment[] {
+function computeHighlightSegments(text: string, query: string, scheme: SearchPinyinScheme): HighlightSegment[] {
   if (!text) return EMPTY_TEXT_SEGMENTS;
   const terms = extractHighlightTerms(query);
   if (terms.length === 0) return [{ text, highlighted: false }];
@@ -127,7 +180,7 @@ function computeHighlightSegments(text: string, query: string): HighlightSegment
       from = idx + term.length;
     }
     if (textHasHan && /^[a-z]+$/.test(term)) {
-      const range = pinyinHighlightRange(text, term);
+      const range = pinyinHighlightRange(text, term, scheme);
       if (range) ranges.push(range);
     }
   }

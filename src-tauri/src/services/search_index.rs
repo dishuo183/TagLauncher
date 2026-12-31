@@ -29,7 +29,8 @@ use crate::search::engine::{
     self, empty_arc_i64, empty_arc_str, intern_item_type, js_trim, Entry, EntrySource, Mode,
     Synonyms, Text,
 };
-use crate::services::{cabinet_service, tag_service};
+use crate::search::pinyin;
+use crate::services::{cabinet_service, settings_service, tag_service};
 use crate::view::browse::{self, BrowseTarget, PathRef};
 use crate::view::{
     self, collation, CompiledTagGroup, FrozenKeys, MemberSet, ViewEntry, ViewParams, ViewPlan,
@@ -235,6 +236,8 @@ struct RebuildCache {
     texts_bytes: usize,
     prev_tag_names: HashMap<i64, String>,
     prev_tag_info: Option<Arc<HashMap<i64, Tag>>>,
+    /// 上一代快照的搜索拼音方案；与设置不一致时清空文本缓存并整库重建
+    pinyin_scheme: pinyin::Scheme,
 }
 
 pub struct SearchIndex {
@@ -315,6 +318,17 @@ impl RebuildCache {
         prev_snap: Option<&Snapshot>,
     ) -> Result<BuiltSnapshotArtifacts, String> {
         let started = Instant::now();
+        // 搜索拼音方案存于 app_meta；切换方案后 data_version 已变，本次构建按新方案重建全部 Text。
+        let scheme = pinyin::Scheme::parse(
+            &settings_service::get_setting(conn, pinyin::SCHEME_SETTING_KEY).unwrap_or_default(),
+        );
+        let scheme_changed = scheme != self.pinyin_scheme;
+        if scheme_changed {
+            self.pinyin_scheme = scheme;
+            self.texts.clear();
+            self.texts_bytes = 0;
+        }
+        let prev_snap = if scheme_changed { None } else { prev_snap };
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
         // 1) 读取标签表（通常几十至数千行）并检测是否与上一代完全一致
@@ -397,7 +411,7 @@ impl RebuildCache {
                     return cloned;
                 }
                 new_texts += 1;
-                let t = Arc::new(engine::build_text(s));
+                let t = Arc::new(engine::build_text_with_scheme(s, scheme));
                 next_texts.insert(s.to_string(), Arc::clone(&t));
                 t
             };
@@ -810,7 +824,10 @@ impl RebuildCache {
                         next_texts.insert(k, v);
                     } else {
                         new_texts += 1;
-                        next_texts.insert(s.to_string(), Arc::new(engine::build_text(s)));
+                        next_texts.insert(
+                            s.to_string(),
+                            Arc::new(engine::build_text_with_scheme(s, scheme)),
+                        );
                     }
                 }
             };

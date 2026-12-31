@@ -191,62 +191,78 @@ impl Accel {
         let mut abbrs: Vec<AbbrEntry> = Vec::with_capacity(shared_list.len());
         let mut notes: Vec<NoteEntry> = Vec::new();
 
-        // 将单个源串写入 arena 一次，并就地派生全部 CJK 后缀键与非首词 typo 键（共享字节偏移）
-        let push_indexed_str =
-            |s: &str, target: u32, arena: &mut Vec<u8>, keys: &mut Vec<KeyEntry>| {
-                if s.is_empty() {
-                    return;
+        // 将单个源串写入 arena 一次，并就地派生全部 CJK 后缀键、拼音词边界后缀键与非首词 typo 键（共享字节偏移）
+        let push_indexed_str = |s: &str,
+                                han_starts: &[u32],
+                                target: u32,
+                                arena: &mut Vec<u8>,
+                                keys: &mut Vec<KeyEntry>| {
+            if s.is_empty() {
+                return;
+            }
+            let base_offset = arena.len() as u32;
+            let bytes = s.as_bytes();
+            arena.extend_from_slice(bytes);
+            keys.push(KeyEntry {
+                head: pack_head4(bytes),
+                offset: base_offset,
+                len: bytes.len() as u32,
+                target,
+            });
+            // 拼音词边界后缀（每个汉字音节起点）共享同一段 arena 字节，与 engine 的 starts_at_han_boundary 对齐
+            for &off in han_starts {
+                let bi = off as usize;
+                if bi > 0 && bi < bytes.len() {
+                    let sub = &bytes[bi..];
+                    keys.push(KeyEntry {
+                        head: pack_head4(sub),
+                        offset: base_offset + off,
+                        len: sub.len() as u32,
+                        target,
+                    });
                 }
-                let base_offset = arena.len() as u32;
-                let bytes = s.as_bytes();
-                arena.extend_from_slice(bytes);
-                keys.push(KeyEntry {
-                    head: pack_head4(bytes),
-                    offset: base_offset,
-                    len: bytes.len() as u32,
-                    target,
-                });
-                // CJK 后缀共享同一段 arena 字节
-                if s.chars().any(is_cjk_char) {
-                    for (byte_i, c) in s.char_indices() {
-                        if byte_i > 0 && is_cjk_char(c) {
-                            let sub = &bytes[byte_i..];
-                            keys.push(KeyEntry {
-                                head: pack_head4(sub),
-                                offset: base_offset + byte_i as u32,
-                                len: sub.len() as u32,
-                                target,
-                            });
-                        }
+            }
+            // CJK 后缀共享同一段 arena 字节
+            if s.chars().any(is_cjk_char) {
+                for (byte_i, c) in s.char_indices() {
+                    if byte_i > 0 && is_cjk_char(c) {
+                        let sub = &bytes[byte_i..];
+                        keys.push(KeyEntry {
+                            head: pack_head4(sub),
+                            offset: base_offset + byte_i as u32,
+                            len: sub.len() as u32,
+                            target,
+                        });
                     }
                 }
-                // 非起始位置的英文词（长度 ≥ 2）共享同一段 arena 字节
-                let mut i = 0;
-                while i < bytes.len() {
-                    if bytes[i].is_ascii_lowercase() {
-                        let start = i;
-                        i += 1;
-                        while i < bytes.len()
-                            && (bytes[i].is_ascii_lowercase()
-                                || bytes[i].is_ascii_digit()
-                                || matches!(bytes[i], b'_' | b'.' | b'-'))
-                        {
-                            i += 1;
-                        }
-                        if i - start >= 2 && start != 0 {
-                            let sub = &bytes[start..i];
-                            keys.push(KeyEntry {
-                                head: pack_head4(sub),
-                                offset: base_offset + start as u32,
-                                len: sub.len() as u32,
-                                target,
-                            });
-                        }
-                    } else {
+            }
+            // 非起始位置的英文词（长度 ≥ 2）共享同一段 arena 字节
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_lowercase() {
+                    let start = i;
+                    i += 1;
+                    while i < bytes.len()
+                        && (bytes[i].is_ascii_lowercase()
+                            || bytes[i].is_ascii_digit()
+                            || matches!(bytes[i], b'_' | b'.' | b'-'))
+                    {
                         i += 1;
                     }
+                    if i - start >= 2 && start != 0 {
+                        let sub = &bytes[start..i];
+                        keys.push(KeyEntry {
+                            head: pack_head4(sub),
+                            offset: base_offset + start as u32,
+                            len: sub.len() as u32,
+                            target,
+                        });
+                    }
+                } else {
+                    i += 1;
                 }
-            };
+            }
+        };
 
         for acc in &shared_list {
             let target = if acc.slots.len() == 1 {
@@ -257,8 +273,8 @@ impl Accel {
                 group_offsets.push(group_slots.len() as u32);
                 GROUP_FLAG | gid
             };
-            acc.text.for_each_index_string(|s| {
-                push_indexed_str(s, target, &mut arena, &mut keys);
+            acc.text.for_each_index_string(|s, han_starts| {
+                push_indexed_str(s, han_starts, target, &mut arena, &mut keys);
             });
             let ef = &acc.text.english;
             if ef.initials_mask != 0 && ef.compact_mask != 0 {
@@ -277,7 +293,7 @@ impl Accel {
             let slot_u32 = slot as u32;
             let pwd = e.path_without_drive();
             if !pwd.is_empty() {
-                push_indexed_str(pwd, slot_u32, &mut arena, &mut keys);
+                push_indexed_str(pwd, &[], slot_u32, &mut arena, &mut keys);
             }
             let note = e.note();
             if !note.is_empty() {

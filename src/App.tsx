@@ -57,6 +57,7 @@ import * as db from "./lib/db";
 import { pickRebindTarget } from "./lib/importDialogs";
 import { showToast } from "./lib/toast";
 import { installListDiagHotkey } from "./lib/listDiagnostics";
+import { SEARCH_PINYIN_SCHEME_SETTING, setSearchPinyinScheme } from "./lib/searchPinyin";
 
 const WELCOME_HIDE_KEY = "taglauncher.hide_welcome_modal";
 
@@ -125,6 +126,16 @@ function App() {
   const tagEditorItemId = useAppStore((state) => state.tagEditorItemId);
   const { item: tagEditorTarget, settled: tagEditorSettled } = useLoadedItemState(view, tagEditorItemId, dataEpoch);
   const { item: previewItem, settled: previewSettled } = useLoadedItemState(view, previewItemId, dataEpoch);
+
+  // 搜索拼音方案以 app_meta 为准：启动时同步给前端高亮模块（localStorage 仅作同步快照）
+  useEffect(() => {
+    void db
+      .getSetting(SEARCH_PINYIN_SCHEME_SETTING)
+      .then((value) => {
+        if (value != null) setSearchPinyinScheme(value);
+      })
+      .catch(() => {});
+  }, []);
 
   // 编辑弹窗目标对象若被外部删除，确认不存在后立即清掉 store ID，避免快捷键被永久锁死
   useEffect(() => {

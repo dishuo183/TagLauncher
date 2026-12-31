@@ -14,6 +14,7 @@ export interface SettingsSectionDef {
 
 export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
   { id: "theme", label: "主题外观" },
+  { id: "search", label: "搜索" },
   { id: "ai", label: "AI 打标" },
   { id: "data", label: "数据管理" },
   { id: "desktop", label: "桌面驻留" },
