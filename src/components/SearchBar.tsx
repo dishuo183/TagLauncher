@@ -170,6 +170,10 @@ export function SearchBar({ onAddItems, onRefresh, onOpenAbout, onOpenSettings, 
             type="search"
             aria-label="搜索项目"
             placeholder={PLACEHOLDERS[searchMode]}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={inputValue}
             onCompositionStart={() => {
               composingRef.current = true;
