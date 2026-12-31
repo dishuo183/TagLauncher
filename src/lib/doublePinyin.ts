@@ -84,8 +84,8 @@ export function xiaoheCode(syllable: string): string | null {
 
   let fin = rest;
   if ("jqxy".includes(initial)) {
-    if (fin === "u") fin = "ü";
-    else if (fin === "ue") fin = "üe";
+    // j/q/x/y 后的 u（居/去/需/鱼）按 U 键，不当作 ü；只有 pinyin-pro 输出的带点 ü 落 V/T 键
+    if (fin === "ue") fin = "üe";
     else if (fin === "uan") fin = "üan";
     else if (fin === "un") fin = "ün";
   }

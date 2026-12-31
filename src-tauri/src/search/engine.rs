@@ -442,6 +442,9 @@ fn compute_entry_fingerprint(
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     };
     mix(&id.to_le_bytes());
+    // 搜索拼音方案（全拼 / 小鹤双拼码）会改变条目可搜索文本派生的索引键：
+    // 必须计入指纹，方案切换后 Accel.content_signature 才会不同并强制重建加速表。
+    mix(&[u8::from(name.pinyin_is_code)]);
     mix(name.name.as_bytes());
     if let Some(a) = alias {
         mix(a.name.as_bytes());

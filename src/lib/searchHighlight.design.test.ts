@@ -99,6 +99,18 @@ test("splitHighlightSegments：小鹤双拼方案按双拼码高亮并忽略全�
     { text: "导流", highlighted: true },
     { text: "嘴", highlighted: false },
   ]);
+  // j/q/x/y 后的 u 按 U 键：31-浴室发带 → yu ui fa dd
+  assert.deepEqual(splitHighlightSegments("31-浴室发带", "yuui", "xiaohe"), [
+    { text: "31-", highlighted: false },
+    { text: "浴室", highlighted: true },
+    { text: "发带", highlighted: false },
+  ]);
+  // 19-瑜伽垫收纳夹 → yu jx dm uz na jx
+  assert.deepEqual(splitHighlightSegments("19-瑜伽垫收纳夹", "yujx", "xiaohe"), [
+    { text: "19-", highlighted: false },
+    { text: "瑜伽", highlighted: true },
+    { text: "垫收纳夹", highlighted: false },
+  ]);
   // 双拼方案下全拼与首字母不触发拼音高亮
   assert.deepEqual(splitHighlightSegments("29-玻璃水导流嘴", "shui", "xiaohe"), [
     { text: "29-玻璃水导流嘴", highlighted: false },

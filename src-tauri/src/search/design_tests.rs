@@ -379,6 +379,8 @@ fn xiaohe_double_pinyin_uses_only_codes() {
             item(201, "29-玻璃水导流嘴", &[]),
             item(202, "29-2筒收纳盒", &[]),
             item(203, "2安全", &[]),
+            item(204, "31-浴室发带", &[]),
+            item(205, "19-瑜伽垫收纳夹", &[]),
         ],
         pinyin::Scheme::Xiaohe,
     );
@@ -392,7 +394,7 @@ fn xiaohe_double_pinyin_uses_only_codes() {
     assert_eq!(n("blsdlz"), Vec::<i64>::new());
     assert_eq!(n("bolis"), Vec::<i64>::new());
     // 29-2 筒 ts 收 uz 纳 na 盒 he → 29-2tsuznahe
-    for q in ["ts", "tsuz", "uzna", "nahe", "29-2ts"] {
+    for q in ["ts", "tsuz", "tsuzna", "nahe", "29-2ts"] {
         assert_eq!(n(q), vec![202], "{q}");
     }
     assert_eq!(n("tong"), Vec::<i64>::new());
@@ -401,4 +403,15 @@ fn xiaohe_double_pinyin_uses_only_codes() {
         assert_eq!(n(q), vec![203], "{q}");
     }
     assert_eq!(n("quan"), Vec::<i64>::new());
+    // j/q/x/y 后的 u 按 U 键：31-浴室发带 → 31- yu ui fa dd
+    for q in ["yuui", "yuuifadd", "fadd"] {
+        assert_eq!(n(q), vec![204], "{q}");
+    }
+    assert_eq!(n("yvui"), Vec::<i64>::new());
+    assert_eq!(n("yushi"), Vec::<i64>::new());
+    // 19-瑜伽垫收纳夹 → 19- yu jx dm uz na jx
+    for q in ["yujx", "yujxdm", "dmuz", "najx"] {
+        assert_eq!(n(q), vec![205], "{q}");
+    }
+    assert_eq!(n("yvjx"), Vec::<i64>::new());
 }

@@ -27,8 +27,11 @@ test("xiaoheCode：官方示例与声母 zh/ch/sh", () => {
 test("xiaoheCode：ü 系列按 v 键与 üe/üan/ün 规则", () => {
   assert.equal(xiaoheCode("nü"), "nv");
   assert.equal(xiaoheCode("lüe"), "lt");
-  assert.equal(xiaoheCode("ju"), "jv");
-  assert.equal(xiaoheCode("qu"), "qv");
+  // j/q/x/y 后的 u 按 U 键（浴/瑜 = yu、居 = ju、去 = qu），不转 ü
+  assert.equal(xiaoheCode("yu"), "yu");
+  assert.equal(xiaoheCode("ju"), "ju");
+  assert.equal(xiaoheCode("qu"), "qu");
+  assert.equal(xiaoheCode("xu"), "xu");
   assert.equal(xiaoheCode("xue"), "xt");
   assert.equal(xiaoheCode("jun"), "jy");
   assert.equal(xiaoheCode("yuan"), "yr");

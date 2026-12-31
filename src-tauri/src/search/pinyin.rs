@@ -347,7 +347,8 @@ pub fn xiaohe_code(syllable: &str) -> Option<String> {
         return None;
     }
     let fin = match (initial, rest) {
-        ('j' | 'q' | 'x' | 'y', "u") => "ü",
+        // 注意：j/q/x/y 后的 `u`（居/去/需/鱼）在小鹤里按 U 键输入，不能当作 ü→v；
+        // 只有 pinyin-pro 输出的带点 ü（女 nü / 绿 lü / 略 lüe）落 V/T 键。
         ('j' | 'q' | 'x' | 'y', "ue") => "üe",
         ('j' | 'q' | 'x' | 'y', "uan") => "üan",
         ('j' | 'q' | 'x' | 'y', "un") => "ün",
