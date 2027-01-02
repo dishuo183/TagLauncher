@@ -1,5 +1,6 @@
 pub mod asset_scope;
 pub mod cabinet_service;
+pub mod card_thumb;
 pub mod file_identity;
 pub mod icon_service;
 pub mod import_paths;

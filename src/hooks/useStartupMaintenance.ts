@@ -11,11 +11,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** 启动后延迟执行，避开首屏数据加载高峰 */
 const UPDATE_CHECK_DELAY_MS = 8_000;
 const CLOUD_SYNC_DELAY_MS = 15_000;
+/** 卡片缩略图补齐：全已缓存时后端空转返回 0，仅首次/新增源图时有真实生成 */
+const CARD_THUMB_WARM_DELAY_MS = 5_000;
 
 /**
  * 启动期后台维护：
  * 1. 在线更新检查（GitHub Releases，24h 节流，同版本只提示一次）；
- * 2. 自动云备份（WebDAV，需在设置中开启，距上次备份超过 24h 才触发）。
+ * 2. 自动云备份（WebDAV，需在设置中开启，距上次备份超过 24h 才触发）；
+ * 3. 卡片缩略图补齐（自定义图标 + 图片对象降采样到 ≤320px，大图标视图不再解码原图）。
  * 全部静默容错：网络不可达/未配置时不打扰用户（自动云备份失败例外，
  * 提示一次让用户知道备份没有发生）。
  */
@@ -27,9 +30,13 @@ export function useStartupMaintenance() {
     const syncTimer = window.setTimeout(() => {
       void autoCloudBackup();
     }, CLOUD_SYNC_DELAY_MS);
+    const thumbTimer = window.setTimeout(() => {
+      void db.warmCardThumbs().catch(() => {});
+    }, CARD_THUMB_WARM_DELAY_MS);
     return () => {
       window.clearTimeout(updateTimer);
       window.clearTimeout(syncTimer);
+      window.clearTimeout(thumbTimer);
     };
   }, []);
 }

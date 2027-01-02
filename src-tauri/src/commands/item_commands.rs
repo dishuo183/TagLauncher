@@ -124,14 +124,57 @@ pub fn set_many_item_tags(db: State<Database>, changes: Vec<ItemTagsChange>) -> 
     crate::services::tag_service::set_many_item_tags(&conn, &pairs)
 }
 
-#[tauri::command]
+/// 设置自定义缩略图（右键菜单）。图标落库后在 DB 锁外生成 ≤320px JPEG 卡片缩略图，
+/// 大图标视图改用小图解码，不再把整张原图交给 WebView（见 services/card_thumb.rs）。
+/// 生成走常驻 STA/GDI+ 池（单张办公机约 20–80ms），用 (async) 放到工作线程不冻结 UI。
+#[tauri::command(async)]
 pub fn update_item_icon(
+    app: AppHandle,
     db: State<Database>,
     item_id: i64,
     icon_path: Option<String>,
 ) -> Result<(), String> {
-    let conn = db.get_conn();
-    item_service::update_item_icon(&conn, item_id, icon_path)
+    {
+        let conn = db.get_conn();
+        item_service::update_item_icon(&conn, item_id, icon_path.clone())?;
+    }
+    // 生成失败不阻断设置动作：前端回退原图显示（与旧行为一致），后台 warm 也会补齐
+    if let Some(source) = icon_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::services::card_thumb::ensure_thumb_file(&app, source);
+    }
+    Ok(())
+}
+
+/// 启动后台补齐库内卡片缩略图（自定义图标 + 图片对象），返回新生成张数。
+/// 全部已缓存时空转返回 0；生成 >0 时广播 `card-thumbs-warmed`，前端据此全量刷新，
+/// 之后取页经 `fill_cached_auto_visuals_fast` 直出 `card_thumb_path`。
+#[tauri::command(async)]
+pub fn warm_card_thumbs(app: AppHandle, db: State<Database>) -> Result<usize, String> {
+    // 展示源与 fill_cached_card_thumb 同口径：自定义 icon_path 优先，图片对象用本体
+    let sources: Vec<String> = {
+        let ro = db.query_conn()?;
+        let mut stmt = ro
+            .conn()
+            .prepare(
+                "SELECT COALESCE(NULLIF(TRIM(icon_path), ''), CASE WHEN type = 'image' THEN path END)
+                 FROM items
+                 WHERE is_missing = 0
+                   AND ((icon_path IS NOT NULL AND TRIM(icon_path) <> '') OR type = 'image')",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok().flatten())
+            .filter(|source| !source.is_empty())
+            .collect()
+    };
+    let generated = crate::services::card_thumb::warm_missing_thumbs(&app, &sources);
+    if generated > 0 {
+        use tauri::Emitter;
+        let _ = app.emit("card-thumbs-warmed", generated);
+    }
+    Ok(generated)
 }
 
 // 首次加载会串行抽取图标（PowerShell/文件 IO），用 (async) 放到工作线程执行，不冻结主线程。

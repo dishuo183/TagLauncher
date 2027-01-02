@@ -15,6 +15,11 @@ pub struct Item {
     /// 与用户自定义 `icon_path` 严格隔离（不改变右键菜单“清除缩略图”与数据库存储语义）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_icon_path: Option<String>,
+    /// 卡片缩略图：自定义 `icon_path` 或图片对象本体经降采样后的 ≤320px JPEG 路径
+    /// （`Save/item-icons/thumbs/`）。大图标视图优先用它，避免整张原图交给 WebView 解码；
+    /// 未生成为 None，前端回退原图显示。与 `auto_icon_path` 同为运行时直出字段，不入库。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_thumb_path: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub is_favorite: bool,

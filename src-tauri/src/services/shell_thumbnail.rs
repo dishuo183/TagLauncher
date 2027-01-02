@@ -50,7 +50,17 @@ const CLSID_PNG_ENCODER: GUID = GUID {
     data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
 };
 
+/// JPEG 编码器 CLSID（GDI+ 内置；卡片缩略图不需要透明通道，体积远小于 PNG）
+const CLSID_JPEG_ENCODER: GUID = GUID {
+    data1: 0x557CF402,
+    data2: 0x1A04,
+    data3: 0x11D3,
+    data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+};
+
 const THUMB_SIZE: i32 = 256;
+/// 卡片缩略图最长边（覆盖大图标视图 168–252px 网格在 2x DPI 下的显示尺寸）
+const CARD_THUMB_EDGE: u32 = 320;
 const STA_POOL_THREADS: usize = 4;
 
 static PENDING_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -98,11 +108,18 @@ enum JobKind {
     Thumbnail,
     ShellIcon,
     ShortcutIcon,
+    /// 静态图片 → ≤320px JPEG 卡片缩略图（`save_image_jpeg_thumb`）
+    ImageJpegThumb,
 }
 
 /// 提取 path 的系统缩略图并保存为 PNG。取不到缩略图或任一步骤失败时返回 Err。
 pub fn save_shell_thumbnail_png(input_path: &str, output_path: &Path) -> Result<(), String> {
     run_deduped_job(input_path, output_path, JobKind::Thumbnail)
+}
+
+/// 把静态图片源降采样为 ≤`CARD_THUMB_EDGE` 边长的 JPEG（卡片网格展示用，原文件不动）。
+pub fn save_image_jpeg_thumb(input_path: &str, output_path: &Path) -> Result<(), String> {
+    run_deduped_job(input_path, output_path, JobKind::ImageJpegThumb)
 }
 
 /// 提取关联图标，直接访问系统图标缓存和处理器。
@@ -177,6 +194,14 @@ unsafe fn execute_sta_job(
                 save_shortcut_icon_png_inner(input_path, &pending)
             }
         }
+        JobKind::ImageJpegThumb => {
+            // 云占位源图绝不读内容（防 OneDrive 静默水合下载），保持回退原图的旧行为
+            if is_cloud_placeholder(input_path) {
+                Err("云盘占位文件不生成卡片缩略图".into())
+            } else {
+                save_jpeg_thumb_inner(input_path, &pending)
+            }
+        }
     };
 
     let final_res = extract_res.and_then(|_| {
@@ -231,6 +256,105 @@ fn wide_nul_str(buf: &[u16]) -> String {
         .trim()
         .trim_matches('"')
         .to_string()
+}
+
+/// 解码静态图片并重采样为 ≤ `CARD_THUMB_EDGE` 的 JPEG：保持纵横比、只缩不放。
+/// 动图取首帧即可（卡片缩略图不支持动效）；24bpp RGB 无 Alpha（用户缩略图为静态 JPG/PNG）。
+unsafe fn save_jpeg_thumb_inner(input_path: &str, output_path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        GdipCreateBitmapFromFile, GdipDeleteGraphics, GdipDrawImageRectRectI,
+        GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth,
+        GdipSetInterpolationMode, GpGraphics, InterpolationModeHighQualityBicubic, UnitPixel,
+    };
+    let mut source: *mut GpBitmap = std::ptr::null_mut();
+    let status = GdipCreateBitmapFromFile(to_wide(input_path).as_ptr(), &mut source);
+    if status != 0 || source.is_null() {
+        return Err(format!("解码图片失败: {status}"));
+    }
+    let result = (|| {
+        let (mut width, mut height) = (0u32, 0u32);
+        if GdipGetImageWidth(source as *mut GpImage, &mut width) != 0
+            || GdipGetImageHeight(source as *mut GpImage, &mut height) != 0
+        {
+            return Err("读取图片尺寸失败".into());
+        }
+        if width == 0 || height == 0 {
+            return Err("图片尺寸无效".into());
+        }
+        let edge = u64::from(CARD_THUMB_EDGE);
+        let (thumb_w, thumb_h) = if width <= CARD_THUMB_EDGE && height <= CARD_THUMB_EDGE {
+            // 只缩不放：已是小图的原尺寸直出（仍统一 JPEG 缓存格式）
+            (width, height)
+        } else if width >= height {
+            (CARD_THUMB_EDGE, ((u64::from(height) * edge) / u64::from(width)).max(1) as u32)
+        } else {
+            (((u64::from(width) * edge) / u64::from(height)).max(1) as u32, CARD_THUMB_EDGE)
+        };
+
+        let mut thumb: *mut GpBitmap = std::ptr::null_mut();
+        // PixelFormat24bppRGB = 8 | (24 << 8) | PixelFormatGDI（windows-sys 不导出组合常量，与既有像素格式拼法一致）
+        let pixel_format_24bpp = (8 | (24 << 8) | PixelFormatGDI) as i32;
+        let status = GdipCreateBitmapFromScan0(
+            thumb_w as i32,
+            thumb_h as i32,
+            0,
+            pixel_format_24bpp,
+            std::ptr::null(),
+            &mut thumb,
+        );
+        if status != 0 || thumb.is_null() {
+            return Err(format!("创建缩略图画布失败: {status}"));
+        }
+        let mut graphics: *mut GpGraphics = std::ptr::null_mut();
+        let status = GdipGetImageGraphicsContext(thumb as *mut GpImage, &mut graphics);
+        if status != 0 || graphics.is_null() {
+            GdipDisposeImage(thumb as *mut GpImage);
+            return Err(format!("创建缩放上下文失败: {status}"));
+        }
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        // windows-sys 0.59 签名：dst 矩形在前、src 矩形在后，末尾附 callback/callbackdata
+        let draw_status = GdipDrawImageRectRectI(
+            graphics,
+            source as *mut GpImage,
+            0,
+            0,
+            thumb_w as i32,
+            thumb_h as i32,
+            0,
+            0,
+            width as i32,
+            height as i32,
+            UnitPixel,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+        );
+        GdipDeleteGraphics(graphics);
+        let save_result = if draw_status != 0 {
+            Err(format!("缩放绘制失败: {draw_status}"))
+        } else {
+            save_gdiplus_jpeg(thumb as *mut GpImage, output_path)
+        };
+        GdipDisposeImage(thumb as *mut GpImage);
+        save_result
+    })();
+    GdipDisposeImage(source as *mut GpImage);
+    result
+}
+
+/// 以内置 JPEG 编码器落盘（默认质量即可：320px 缩略图约 15–40KB）。
+unsafe fn save_gdiplus_jpeg(image: *mut GpImage, output_path: &Path) -> Result<(), String> {
+    let out_wide = to_wide(&output_path.to_string_lossy());
+    let status = GdipSaveImageToFile(
+        image,
+        out_wide.as_ptr() as PCWSTR,
+        &CLSID_JPEG_ENCODER,
+        std::ptr::null(),
+    );
+    if status != 0 {
+        return Err(format!("JPEG 缩略图编码失败: {status}"));
+    }
+    Ok(())
 }
 
 unsafe fn save_shortcut_icon_png_inner(
@@ -653,6 +777,51 @@ mod tests {
         let missing = dir.join("missing.png");
         assert!(save_shell_icon_png(&dir.join("absent.exe").to_string_lossy(), &missing).is_err());
         assert!(!missing.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn image_jpeg_thumb_resamples_and_publishes_jpeg() {
+        use windows_sys::Win32::Graphics::Gdi::CreateDIBSection;
+        let _guard = crate::lifecycle::test_serial().lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tl-card-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 用 2x2 纯色 DIB 经 save_hbitmap_as_png 造源图，再跑完整 JPEG 缩略图链路
+        let _gdiplus = sta::GdiPlus::start().unwrap();
+        let source = dir.join("源图.png");
+        unsafe {
+            let mut dib: BITMAPINFO = std::mem::zeroed();
+            dib.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 2,
+                biHeight: -2,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                std::ptr::null_mut(),
+                &dib,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            assert!(!bitmap.is_null());
+            let pixels = [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+            let saved = save_hbitmap_as_png(bitmap, &source);
+            DeleteObject(bitmap);
+            saved.unwrap();
+        }
+        let output = dir.join("卡片缩略图.jpg");
+        save_image_jpeg_thumb(&source.to_string_lossy(), &output).expect("生成卡片缩略图");
+        let bytes = std::fs::read(&output).expect("读取 JPEG 缩略图");
+        assert!(bytes.len() > 50, "JPEG 体积异常小: {}", bytes.len());
+        assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF], "输出必须是合法 JPEG");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "不得残留 .pending");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

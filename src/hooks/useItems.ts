@@ -431,6 +431,25 @@ export function useItems() {
     };
   }, [loadAll]);
 
+  // 卡片缩略图后台补齐完成：全量刷新，之后取页直出 card_thumb_path（大图标视图改用小图解码）
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) => listen<number>("card-thumbs-warmed", (event) => {
+        if (!cancelled && event.payload > 0) void loadAll();
+      }))
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [loadAll]);
+
   // 标签改名/删除后，对象卡片上的标签 pill 渲染自 item.tags：全量刷新，避免残留幽灵标签
   useEffect(() => {
     const handler = () => { void loadAll(); };

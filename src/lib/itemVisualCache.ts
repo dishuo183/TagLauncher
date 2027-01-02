@@ -32,8 +32,9 @@ export function itemVisualKey(item: Item): string {
   return JSON.stringify([item.id, item.path, item.type, item.is_missing, item.icon_path, item.auto_icon_path ?? null]);
 }
 
-/** 自定义图标与图片本身可以直接显示，失效对象保留类型图标。 */
+/** 卡片缩略图优先于原图与图片本体（后端降采样小图），失效对象保留类型图标。 */
 export function immediateItemVisual(item: Item): string | null | undefined {
+  if (item.card_thumb_path?.trim()) return item.card_thumb_path.trim();
   if (item.icon_path?.trim()) return item.icon_path.trim();
   if (item.is_missing) return null;
   if (item.type === "image") return item.path;

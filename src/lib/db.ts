@@ -75,6 +75,12 @@ export async function clearIconNoneMarkers(): Promise<void> {
   return invokeCmd("clear_icon_none_markers");
 }
 
+/** 启动后台补齐卡片缩略图（自定义图标 + 图片对象），返回新生成张数；
+ *  >0 时后端广播 `card-thumbs-warmed`，前端据此全量刷新后取页直出 card_thumb_path。 */
+export async function warmCardThumbs(): Promise<number> {
+  return invokeCmd("warm_card_thumbs");
+}
+
 /** 获取单个项目（含标签信息和自动图标） */
 export async function getItem(id: number): Promise<ItemWithTags> {
   return invokeCmd("get_item", { id });

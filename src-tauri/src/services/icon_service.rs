@@ -1,5 +1,7 @@
 use crate::models::{Item, ItemWithTags};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::services::card_thumb;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::services::file_identity;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::services::object_preview_service;
@@ -34,7 +36,7 @@ fn cache_index() -> &'static RwLock<IconCacheIndex> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn resolve_cache_dir(app: &AppHandle) -> Option<&'static PathBuf> {
+pub(crate) fn resolve_cache_dir(app: &AppHandle) -> Option<&'static PathBuf> {
     if let Some(dir) = AUTO_ICON_CACHE_DIR.get() {
         return Some(dir);
     }
@@ -71,11 +73,21 @@ fn ensure_cache_index_loaded(cache_dir: &Path) {
             }
         }
     }
+    // 卡片缩略图子目录（`{hash}-ct.jpg`）与根目录共用同一键空间，后缀互不相交
+    if let Ok(entries) = std::fs::read_dir(cache_dir.join("thumbs")) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if !name.starts_with('.') && !name.ends_with(".pending") && !name.ends_with(".tmp") {
+                    w.files.insert(name.into());
+                }
+            }
+        }
+    }
     w.loaded = true;
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn record_cached_file(file_name: &str) {
+pub(crate) fn record_cached_file(file_name: &str) {
     let mut w = cache_index().write().unwrap_or_else(|e| e.into_inner());
     w.files.insert(file_name.into());
 }
@@ -125,6 +137,9 @@ pub fn fill_cached_auto_visuals_fast(app: &AppHandle, items: &mut [ItemWithTags]
         }
         for row in items.iter_mut() {
             let item = &mut row.item;
+            // 卡片缩略图直出（≤320px JPEG）：源 = 自定义 icon_path（设置缩略图）或图片对象本体。
+            // 失效对象也可能仍有自定义缩略图，故不前置 continue。
+            fill_cached_card_thumb(app, item);
             if has_icon_path(item) || item.is_missing || item.item_type == "image" {
                 continue;
             }
@@ -233,11 +248,39 @@ fn auto_visual_path(app: &AppHandle, item: &Item) -> Option<String> {
 /// 为单个项目补齐自动可视路径（供 `get_item_visual` 等显式视觉命令使用）。
 /// 失效对象直接跳过，防止对已丢失图片路径放行 `asset://` 或对死路径写入 `.none` 负缓存。
 pub fn fill_item_visual(app: &AppHandle, item: &mut Item) {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fill_cached_card_thumb(app, item);
     if has_icon_path(item) || item.is_missing {
         return;
     }
     if let Some(auto_path) = auto_visual_path(app, item) {
         item.icon_path = Some(auto_path);
+    }
+}
+
+/// 卡片缩略图快查回填：仅查内存目录索引（零磁盘 stat），未生成为 None 不回退。
+/// 生成由 `update_item_icon` 与 `warm_card_thumbs` 负责（见 card_thumb.rs）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fill_cached_card_thumb(app: &AppHandle, item: &mut Item) {
+    if item.card_thumb_path.is_some() {
+        return;
+    }
+    let Some(source) = card_thumb::thumb_source(
+        item.icon_path.as_deref(),
+        &item.item_type,
+        &item.path,
+    ) else {
+        return;
+    };
+    let Some(cache_dir) = resolve_cache_dir(app) else {
+        return;
+    };
+    ensure_cache_index_loaded(cache_dir);
+    let idx = cache_index().read().unwrap_or_else(|e| e.into_inner());
+    let name = card_thumb::thumb_file_name(source);
+    if idx.files.contains(name.as_str()) {
+        item.card_thumb_path =
+            Some(cache_dir.join("thumbs").join(name).to_string_lossy().into_owned());
     }
 }
 
@@ -264,6 +307,16 @@ pub fn clear_none_markers(app: &AppHandle) -> Result<(), String> {
         } else if let Some(name) = entry.file_name().to_str() {
             if !name.starts_with('.') && !name.ends_with(".pending") && !name.ends_with(".tmp") {
                 fresh_files.insert(name.into());
+            }
+        }
+    }
+    // 卡片缩略图子目录同样回填，保持与 ensure_cache_index_loaded 同一口径
+    if let Ok(entries) = std::fs::read_dir(cache_dir.join("thumbs")) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if !name.starts_with('.') && !name.ends_with(".pending") && !name.ends_with(".tmp") {
+                    fresh_files.insert(name.into());
+                }
             }
         }
     }

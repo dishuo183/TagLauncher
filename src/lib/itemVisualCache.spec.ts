@@ -31,6 +31,25 @@ describe("可见图标请求", () => {
     expect(getVisual).not.toHaveBeenCalled();
   });
 
+  it("卡片缩略图优先于自定义图标与图片本体，无需 IPC", () => {
+    const listener = vi.fn();
+    cache.subscribeItemVisual(
+      { ...item(20), icon_path: "D:/custom.jpg", card_thumb_path: "D:/Save/item-icons/thumbs/aa-ct.jpg" },
+      listener,
+    );
+    cache.subscribeItemVisual(
+      { ...item(21), type: "image", card_thumb_path: "D:/Save/item-icons/thumbs/bb-ct.jpg" },
+      listener,
+    );
+    cache.subscribeItemVisual({ ...item(22), icon_path: "D:/custom.jpg" }, listener);
+    expect(listener.mock.calls).toEqual([
+      ["D:/Save/item-icons/thumbs/aa-ct.jpg"],
+      ["D:/Save/item-icons/thumbs/bb-ct.jpg"],
+      ["D:/custom.jpg"],
+    ]);
+    expect(getVisual).not.toHaveBeenCalled();
+  });
+
   it("自定义图标、图片与失效对象直接返回，无需 IPC", () => {
     const listener = vi.fn();
     cache.subscribeItemVisual({ ...item(1), icon_path: "D:/custom.png" }, listener);

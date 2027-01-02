@@ -569,6 +569,9 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case "update_item_icon":
       requireItem(num(args.itemId)).icon_path = (args.iconPath as string | null) ?? null;
       return null;
+    case "warm_card_thumbs":
+      // 演示桩无文件系统：返回 0（后端仅在真实生成 >0 张时广播 card-thumbs-warmed）
+      return 0;
     case "launch_item":
       requireItem(num(args.id)).last_used_at = new Date().toISOString();
       return null;

@@ -641,6 +641,7 @@ pub fn run() {
             remove_items_and_files,
             set_many_item_tags,
             update_item_icon,
+            warm_card_thumbs,
             get_items,
             reconcile_items,
             get_item,

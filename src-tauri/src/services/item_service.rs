@@ -31,6 +31,7 @@ pub fn item_from_row(row: &rusqlite::Row) -> rusqlite::Result<Item> {
         item_type: row.get(3)?,
         icon_path: row.get(4)?,
         auto_icon_path: None,
+        card_thumb_path: None,
         created_at: row.get(5)?,
         last_used_at: row.get(6)?,
         is_favorite: fav != 0,

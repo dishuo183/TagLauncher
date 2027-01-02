@@ -8,6 +8,8 @@ import type { ContextSelectionInfo } from "../components/ItemCard";
   icon_path?: string | null;
   /** 后端分页/快搜直出的已缓存自动图标或缩略图路径（与自定义 icon_path 严格隔离） */
   auto_icon_path?: string | null;
+  /** 卡片缩略图：自定义 icon_path/图片对象经后端降采样的 ≤320px JPEG 路径（未生成为 null，回退原图） */
+  card_thumb_path?: string | null;
   created_at: string;
   last_used_at?: string;
   is_favorite: boolean;

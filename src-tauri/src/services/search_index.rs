@@ -1138,6 +1138,7 @@ impl Snapshot {
                 item_type: v.item_type.to_string(),
                 icon_path: own(&r.icon_path),
                 auto_icon_path: None,
+                card_thumb_path: None,
                 created_at: v.created_at.to_string(),
                 last_used_at: v.last_used_at.as_ref().map(|s| s.to_string()),
                 is_favorite: v.is_favorite,
