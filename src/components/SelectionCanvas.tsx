@@ -7,6 +7,7 @@ import { shouldSuppressInternalDragClick } from "../stores/internalDragStore";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { pickFilesToAdd, pickFoldersToAdd } from "../lib/importDialogs";
 import { useOverlayGate } from "../lib/overlayGate";
+import { attachImageScrollGate } from "../lib/scrollActivity";
 import { isMacPlatform } from "../lib/platform";
 import { MenuItem } from "./ContextMenu";
 
@@ -450,6 +451,9 @@ export function SelectionCanvas({
     stopAutoScroll();
     cancelScheduledSelection();
   }, [stopAutoScroll, cancelScheduledSelection]);
+
+  // 方案 C：把滚动事件接入图片起载闸门——滚动中挂载的封面延迟到停稳后再解码
+  useEffect(() => attachImageScrollGate(containerRef.current), []);
 
   return (
     <div

@@ -64,6 +64,15 @@ test("gridOverscanRows：列数越多 overscan 行数越少，且始终 ≥2", (
   assert.equal(gridOverscanRows(12), 2);
 });
 
+test("gridOverscanRows：大图标视图行便宜，不足 4 行时抬到 4 行（方案 C）", () => {
+  assert.equal(gridOverscanRows(1, true), 6);
+  assert.equal(gridOverscanRows(2, true), 4);
+  assert.equal(gridOverscanRows(3, true), 4);
+  assert.equal(gridOverscanRows(4, true), 4);
+  assert.equal(gridOverscanRows(6, true), 4);
+  assert.equal(gridOverscanRows(12, true), 4);
+});
+
 test("gridOverscanRows：非法输入（0/负数/NaN）按单列兜底", () => {
   assert.equal(gridOverscanRows(0), 6);
   assert.equal(gridOverscanRows(-3), 6);

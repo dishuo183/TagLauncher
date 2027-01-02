@@ -314,7 +314,7 @@ export function ItemGrid({
       const rowH = rowHeightRef.current;
       if (!el || !(rowH > 0)) return null;
       const n = Math.max(1, lanesRef.current);
-      const { start, end } = visibleRowRange(el.scrollTop, el.clientHeight, rowH, gridOverscanRows(n), rowCountRef.current);
+      const { start, end } = visibleRowRange(el.scrollTop, el.clientHeight, rowH, gridOverscanRows(n, iconLayout), rowCountRef.current);
       return { start: start * n, end: end * n };
     },
     (start, end) => viewRef.current.ensureRange(start, end),
@@ -336,7 +336,7 @@ export function ItemGrid({
     measureElement: measureRow,
     useAnimationFrameWithResizeObserver: true,
     getItemKey: getRowKey,
-    overscan: gridOverscanRows(lanes),
+    overscan: gridOverscanRows(lanes, iconLayout),
     onChange: (instance) => {
       const rows = instance.getVirtualIndexes();
       if (rows.length === 0 || fewResultsRef.current) return;

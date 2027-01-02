@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AppWindow,
@@ -15,6 +15,7 @@ import {
 import type { ItemWithTags } from "../types";
 import { getTypeLabel } from "../lib/itemUtils";
 import { useItemVisual } from "../hooks/useItemVisual";
+import { useScrollSettled } from "../lib/scrollActivity";
 
 const FALLBACK_ICONS: Record<string, LucideIcon> = {
   folder: Folder,
@@ -41,13 +42,19 @@ export function ItemVisualIcon({ item, emojiClass, imageClass }: { item: ItemWit
     setImageFailed(false);
   }, [iconPath]);
 
-  if (imageSrc && !imageFailed) {
+  // 方案 C：快速滚动期间新挂载的封面延迟到停稳后再起载（先渲染类型占位图标）；
+  // 已显示的图片保留在 shownRef，不回退、不闪烁。停稳瞬间 overscan 行一起解码小图。
+  const settled = useScrollSettled();
+  const shownRef = useRef<string | null>(null);
+  if (settled && imageSrc) shownRef.current = imageSrc;
+  const shown = settled ? imageSrc : shownRef.current;
+
+  if (shown && !imageFailed) {
     return (
       <img
-        src={imageSrc}
+        src={shown}
         alt={`${item.name} 缩略图`}
         className={imageClass}
-        loading="lazy"
         decoding="async"
         onError={() => setImageFailed(true)}
         draggable={false}

@@ -24,15 +24,15 @@ test("按页对齐补取可视区间，已缓存的页不重取；可视页先�
   store.setIds(Array.from({ length: 500 }, (_, i) => i + 1));
   store.ensureRange(10, 30);
   await tick();
-  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[1, PAGE_SIZE], [51, PAGE_SIZE]]);
+  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[1, PAGE_SIZE], [51, 2 * PAGE_SIZE]], "可视页先取，后续两页合成一次预取");
   store.ensureRange(0, 50);
   store.ensureRange(40, 60);
   await tick();
-  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[1, 50], [51, 50], [101, 50]]);
+  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[1, 50], [51, 100], [151, 50]]);
   assert.equal(store.getSnapshot().at(59)?.name, "o60");
   store.ensureRange(260, 270);
   await tick();
-  assert.deepEqual(b.calls.slice(3).map((c) => [c[0], c.length]), [[251, 50], [201, 100]], "跳转：可视页在前，上一页与下一页合并在后");
+  assert.deepEqual(b.calls.slice(3).map((c) => [c[0], c.length]), [[251, 50], [201, 150]], "跳转：可视页在前，前后各两页合并在后");
 });
 
 test("setIds 可附带首页对象：立刻能读到 at(0)，ensureRange 不再为首页发取页", async () => {
@@ -44,7 +44,7 @@ test("setIds 可附带首页对象：立刻能读到 at(0)，ensureRange 不再�
   assert.equal(store.fetchedItems, PAGE_SIZE);
   store.ensureRange(0, 30);
   await tick();
-  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[51, PAGE_SIZE]], "首页已在，只预取下一页");
+  assert.deepEqual(b.calls.map((c) => [c[0], c.length]), [[51, 2 * PAGE_SIZE]], "首页已在，只预取后续两页");
 });
 
 test("取页到达只通知数据订阅者、不换视图快照；ID/写入变化换快照", async () => {
@@ -69,14 +69,14 @@ test("取页到达只通知数据订阅者、不换视图快照；ID/写入变�
 });
 
 test("相邻页预取等可视页返回后才发；预取到达不在可视区间时不通知列表", async () => {
-  const db = new Map(Array.from({ length: 500 }, (_, i) => [i + 1, make(i + 1)] as const));
+  const db = new Map(Array.from({ length: 800 }, (_, i) => [i + 1, make(i + 1)] as const));
   const calls: number[][] = [];
   const pending: (() => void)[] = [];
   const store = new ItemStore((ids) => {
     calls.push(ids);
     return new Promise((resolve) => pending.push(() => resolve(ids.flatMap((id) => db.get(id) ?? []))));
   });
-  store.setIds(Array.from({ length: 500 }, (_, i) => i + 1));
+  store.setIds(Array.from({ length: 800 }, (_, i) => i + 1));
   const snap = store.getSnapshot();
   let data = 0;
   snap.subscribeData(() => data++);
@@ -86,21 +86,19 @@ test("相邻页预取等可视页返回后才发；预取到达不在可视区�
   pending.shift()!();
   await tick();
   assert.equal(data, 1, "可视页到达通知一次");
-  assert.deepEqual(calls.map((c) => [c[0], c.length]), [[251, 50], [201, 100]]);
+  assert.deepEqual(calls.map((c) => [c[0], c.length]), [[251, 50], [151, 200]], "前后各两页合成一次预取");
   pending.shift()!();
   await tick();
   assert.equal(data, 1, "预取页在可视区间外：不重渲染");
   assert.equal(snap.get(201)?.name, "o201", "但已进缓存");
   // 预取在途时滚到预取页：到达时在可视区间内，照常通知
-  store.ensureRange(400, 410);
+  store.ensureRange(600, 610);
   await tick();
   pending.shift()!();
   await tick();
   assert.equal(data, 2);
-  store.ensureRange(350, 360);
-  await tick();
-  assert.deepEqual(calls.at(-1)!.slice(0, 1), [351], "上一页预取在途");
-  store.ensureRange(350, 360);
+  assert.deepEqual(calls.at(-1)!.slice(0, 1), [501], "前后两页预取在途");
+  store.ensureRange(520, 530);
   pending.shift()!();
   await tick();
   assert.equal(data, 3, "在途预取页已进入可视区间：到达即通知");
@@ -125,7 +123,7 @@ test("小视图空闲补齐：分批只取没取过的，可视页在途时让�
     await tick();
   }
   const sizes = b.calls.slice(2).map((c) => c.length);
-  assert.deepEqual(sizes, [WARM_BATCH, n - 2 * PAGE_SIZE - WARM_BATCH], "跳过已取过的可视页与预取页");
+  assert.deepEqual(sizes, [WARM_BATCH, n - 3 * PAGE_SIZE - WARM_BATCH], "跳过已取过的可视页与预取页");
   assert.deepEqual(b.kinds, ["visible", "ahead", "warm", "warm"], "补齐按 warm 取（后端只放行卡片直接显示的路径）");
   assert.equal(data, 0, "补齐的对象不在可视区间：不重渲染");
   assert.equal(store.stats().cached, n);

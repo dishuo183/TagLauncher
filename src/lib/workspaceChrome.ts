@@ -90,13 +90,13 @@ export function getWorkspaceGridLanes(): number {
 /**
  * 虚拟化网格的 overscan 行数：一行渲染 lanes 张卡片，列数越多预渲染一行越贵，
  * 相应减少行数；窄窗口单列时行很便宜，多预渲染几行让滚动更顺滑。
+ * 大图标视图（iconLayout）一行只有一张正方形封面，方案 A 缩略图解码轻量，
+ * 不足 4 行时抬到 4 行，缓解快速滚动时出图跟不上。
  */
-export function gridOverscanRows(lanes: number): number {
+export function gridOverscanRows(lanes: number, iconLayout = false): number {
   const n = Math.max(1, Math.floor(lanes) || 1);
-  if (n <= 1) return 6;
-  if (n <= 2) return 4;
-  if (n <= 4) return 3;
-  return 2;
+  const base = n <= 1 ? 6 : n <= 2 ? 4 : n <= 4 ? 3 : 2;
+  return iconLayout ? Math.max(base, 4) : base;
 }
 
 let selectionAnchorId: number | null = null;

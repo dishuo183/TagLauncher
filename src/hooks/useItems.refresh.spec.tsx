@@ -120,7 +120,8 @@ describe("外部改名后的界面刷新", () => {
     expect(result.current.view.get(1)).toBeUndefined();
     const calls = vi.mocked(db.getItemsPage).mock.calls;
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every(([ids]) => ids.length <= 50)).toBe(true);
+    // 可视页 50 条；预取前后各两页合并为一次请求，单次上限 200 条
+    expect(calls.every(([ids]) => ids.length <= 200)).toBe(true);
     await act(async () => { result.current.view.ensureRange(0, 50); await Promise.resolve(); });
     await waitFor(() => expect(result.current.view.get(1)?.name).toBe("对象1"));
   });
@@ -163,10 +164,11 @@ describe("外部改名后的界面刷新", () => {
     expect(pageCalls.every(([, warm]) => warm === true)).toBe(true);
     expect(pageCalls.some(([ids]) => ids.includes(jump + 1))).toBe(true);
     vi.mocked(db.getItemsPage).mockClear();
-    await act(async () => { await result.current.view.load([n]); });
+    // ±2 页预取已把 9951..10200 缓存；load 目标选预取范围外的未缓存对象
+    await act(async () => { await result.current.view.load([9000]); });
     const loadCalls = vi.mocked(db.getItemsPage).mock.calls;
     expect(loadCalls.length).toBe(1);
-    expect(loadCalls[0][0]).toEqual([n]);
+    expect(loadCalls[0][0]).toEqual([9000]);
     expect(loadCalls[0][1]).toBe(false);
   });
 

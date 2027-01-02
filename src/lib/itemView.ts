@@ -315,12 +315,12 @@ export class ItemStore {
       });
   }
 
-  /** 相邻页预取（前后各一页，合成一次请求）：连续滚动到下一页时通常已在缓存。可视区间已变则不再预取旧邻页。 */
+  /** 相邻页预取（前后各两页，合成一次请求）：快速滚动到下一页时通常已在缓存。可视区间已变则不再预取旧邻页。 */
   private prefetchAround(from: number, to: number) {
     if (from !== this.visibleFrom || to !== this.visibleTo) return;
     const ahead: number[] = [];
-    const lo = Math.max(0, from - PAGE_SIZE);
-    const hi = Math.min(this.ids.length, to + PAGE_SIZE);
+    const lo = Math.max(0, from - PAGE_SIZE * 2);
+    const hi = Math.min(this.ids.length, to + PAGE_SIZE * 2);
     for (let i = lo; i < hi; i++) {
       if (i === from) i = to;
       if (i >= hi) break;
